@@ -13,13 +13,17 @@ pub fn snoop(home: &Path, port: u16, logs: &Path) -> Command {
 }
 
 /// An open capture of cat, synchronized by its first round trip on the pipes.
-pub struct CaptureProcess(Child);
+pub struct CaptureProcess(pub Child);
 
 impl CaptureProcess {
     pub fn start(home: &Path, port: u16, logs: &Path) -> Self {
+        Self::spawn(snoop(home, port, logs), "full")
+    }
+
+    pub fn spawn(mut snoop: Command, targets: &str) -> Self {
         let mut process = Self(
-            snoop(home, port, logs)
-                .args(["capture", "--targets", "full", "--", "/bin/cat"])
+            snoop
+                .args(["capture", "--targets", targets, "--", "/bin/cat"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()

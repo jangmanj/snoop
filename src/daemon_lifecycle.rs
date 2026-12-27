@@ -6,7 +6,7 @@
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -149,6 +149,21 @@ fn wait_for_port_release(port: u16, timeout: Duration) {
     }
 }
 
+/// The proxy a capture or replay runs through: its control port, and a guard
+/// when this call started it. Each gets its own on a free port, so overlapping
+/// runs share no lifetime, log root or recording profile. `SNOOP_PORT` names a
+/// particular proxy instead, reused if it is already running.
+pub fn proxy_for_command(capture_spec: Option<&str>) -> Result<(u16, Option<DaemonProcess>)> {
+    let lifecycle = DaemonLifecycle::new();
+    let named = std::env::var("SNOOP_PORT").is_ok_and(|port| port.parse::<u16>().is_ok());
+    if named {
+        let guard = lifecycle.ensure_running(capture_spec)?;
+        return Ok((lifecycle.port, guard));
+    }
+    let (port, daemon) = lifecycle.spawn_private(capture_spec)?;
+    Ok((port, Some(daemon)))
+}
+
 /// Owns just the daemon spawned for this invocation, not other listeners
 /// on the same port. Graceful shutdown lets open exchanges flush their logs.
 pub struct DaemonProcess {
@@ -238,19 +253,7 @@ impl DaemonLifecycle {
             PortState::Free => {}
         }
 
-        let mut daemon_cmd = Command::new(&self.exe);
-        daemon_cmd
-            .args(["daemon", "--port", &self.port.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Some(spec) = capture_spec {
-            daemon_cmd.env(crate::capture_spec::CAPTURE_TARGETS_ENV, spec);
-        }
-        let mut daemon = DaemonProcess {
-            child: daemon_cmd.spawn().context("Failed to spawn snoop daemon")?,
-            state_path: self.state_path.clone(),
-        };
+        let mut daemon = self.spawn(self.port, Stdio::null(), Stdio::null(), capture_spec)?;
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             if let Some(status) = daemon.child.try_wait()? {
@@ -264,6 +267,42 @@ impl DaemonLifecycle {
             }
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Port 0 asks the daemon to pick a free port and print it. It also stops
+    /// when its stdin closes, so it cannot outlive a caller that is killed.
+    fn spawn_private(&self, capture_spec: Option<&str>) -> Result<(u16, DaemonProcess)> {
+        let mut daemon = self.spawn(0, Stdio::piped(), Stdio::piped(), capture_spec)?;
+        let stdout = daemon.child.stdout.take().context("daemon stdout")?;
+        let mut line = String::new();
+        BufReader::new(stdout).read_line(&mut line)?;
+        let port = line
+            .trim()
+            .parse()
+            .context("snoop daemon stopped before reporting its port")?;
+        Ok((port, daemon))
+    }
+
+    fn spawn(
+        &self,
+        port: u16,
+        stdin: Stdio,
+        stdout: Stdio,
+        capture_spec: Option<&str>,
+    ) -> Result<DaemonProcess> {
+        let mut daemon_cmd = Command::new(&self.exe);
+        daemon_cmd
+            .args(["daemon", "--port", &port.to_string()])
+            .stdin(stdin)
+            .stdout(stdout)
+            .stderr(Stdio::null());
+        if let Some(spec) = capture_spec {
+            daemon_cmd.env(crate::capture_spec::CAPTURE_TARGETS_ENV, spec);
+        }
+        Ok(DaemonProcess {
+            child: daemon_cmd.spawn().context("Failed to spawn snoop daemon")?,
+            state_path: self.state_path.clone(),
+        })
     }
 
     /// Snapshot the daemon's current status for CLI rendering.

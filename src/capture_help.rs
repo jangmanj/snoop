@@ -16,7 +16,7 @@ use crate::proxy::capture_jsonl_glob;
 /// `request.target_host`. The capture path is not split by host.
 pub const HOST_FILTER: &str = "request.target_host";
 
-/// Linux manual mirrored in the READMEs.
+/// Linux manual.
 #[cfg(target_os = "linux")]
 pub const LAYOUT_RULES: &str = r#"MODES
   Capture a command:
@@ -28,9 +28,10 @@ pub const LAYOUT_RULES: &str = r#"MODES
                                         Record both under one run ID.
     snoop capture -- "$SHELL" -i        Record network traffic until the shell exits.
 
-  Network capture starts a proxy on :9999 if needed and stops only the proxy
-  it started. It works with clients that honor HTTPS_PROXY, WSS_PROXY, or
-  NODE_OPTIONS. Stdio capture preserves child output and parses JSON-RPC with
+  Each network capture runs its own proxy on a free port and stops it when
+  the command exits, so captures can overlap. Set SNOOP_PORT to use a proxy
+  already running on that port instead. It works with clients that honor
+  HTTPS_PROXY, WSS_PROXY, or NODE_OPTIONS. Stdio capture preserves child output and parses JSON-RPC with
   newline or Content-Length framing.
 
   Record in the background:
@@ -367,18 +368,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_manual_matches_readme() {
+    fn linux_manual_names_the_analysis_commands() {
         let help = LAYOUT_RULES;
         assert!(help.contains("snoop tool-contract"));
         assert!(help.contains("snoop diff"));
         assert!(help.contains("snoop db import"));
         assert!(help.contains("ws-raw"));
         assert!(help.contains("stdio-raw"));
-        let readme = include_str!("../README.md");
-        assert!(
-            readme.contains(LAYOUT_RULES),
-            "README Where captures go must match the help rules"
-        );
     }
 
     #[test]

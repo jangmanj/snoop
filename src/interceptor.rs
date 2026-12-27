@@ -1,12 +1,26 @@
 use std::fs;
-use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const INTERCEPTOR_SRC: &str = include_str!("../snoop-hook.cjs");
 
 pub use crate::models::ProviderRegistry;
 
 pub const PROVIDER_FILES: &[(&str, &str)] = ProviderRegistry::EMBEDDED_PROVIDER_FILES;
+
+/// Replace a file in one step. The temporary name is unique, because several
+/// proxies can start at once and set up the same `~/.snoop`.
+fn replace_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut temp = path.as_os_str().to_owned();
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    temp.push(format!(".{}.{n}.tmp", std::process::id()));
+    let result = fs::write(&temp, content).and_then(|_| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
 
 /// Returns the canonical path to user's home directory.
 fn snoop_home_dir() -> PathBuf {
@@ -80,15 +94,7 @@ pub fn ensure_ca_bundle() -> PathBuf {
     if !up_to_date {
         let snoop_dir = snoop_home_dir().join(".snoop");
         let _ = fs::create_dir_all(&snoop_dir);
-        let temp_path = snoop_dir.join("ca-bundle.crt.tmp");
-        let write_ok = fs::File::create(&temp_path)
-            .and_then(|mut f| {
-                f.write_all(combined.as_bytes())?;
-                f.flush()
-            })
-            .and_then(|_| fs::rename(&temp_path, &bundle_path))
-            .is_ok();
-        if !write_ok {
+        if replace_file(&bundle_path, combined.as_bytes()).is_err() {
             return ca_path;
         }
     }
@@ -113,11 +119,7 @@ pub fn deploy_interceptor() -> std::io::Result<PathBuf> {
     };
 
     if need_write_interceptor {
-        let temp_path = snoop_dir.join("snoop-hook.cjs.tmp");
-        let mut file = fs::File::create(&temp_path)?;
-        file.write_all(INTERCEPTOR_SRC.as_bytes())?;
-        file.flush()?;
-        fs::rename(temp_path, &target_path)?;
+        replace_file(&target_path, INTERCEPTOR_SRC.as_bytes())?;
     }
 
     let providers_dir = snoop_dir.join("providers");
@@ -133,11 +135,7 @@ pub fn deploy_interceptor() -> std::io::Result<PathBuf> {
             true
         };
         if need_write {
-            let temp_path = providers_dir.join(format!("{}.tmp", filename));
-            let mut file = fs::File::create(&temp_path)?;
-            file.write_all(content.as_bytes())?;
-            file.flush()?;
-            fs::rename(temp_path, &provider_path)?;
+            replace_file(&provider_path, content.as_bytes())?;
         }
     }
 

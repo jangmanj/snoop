@@ -372,7 +372,7 @@ fn handle_prompt_replay(
         .unwrap_or("run")
         .to_string();
 
-    let plan = ReplayPlan {
+    let mut plan = ReplayPlan {
         corpus: corpus.clone(),
         harnesses: specs.clone(),
         out_dir: PathBuf::from(out_dir),
@@ -404,7 +404,8 @@ fn handle_prompt_replay(
     }
     #[cfg(target_os = "linux")]
     linux::warn_if_envoy_routing();
-    let _proxy = snoop::daemon_lifecycle::DaemonLifecycle::new().ensure_running(None)?;
+    let (daemon_port, _proxy) = snoop::daemon_lifecycle::proxy_for_command(None)?;
+    plan.daemon_port = daemon_port;
     let handle = std::thread::spawn(move || ReplayEngine::run(plan));
     let report = handle.join().expect("replay thread panicked")?;
     // Print a compact per-harness summary.
@@ -497,6 +498,30 @@ async fn termination_signal() {
     }
 }
 
+/// One command's own proxy: report the assigned port on stdout, then serve until
+/// signalled or until the command's stdin pipe closes. It leaves the state file,
+/// which describes a proxy others may look up, alone.
+async fn run_private_daemon(log_dir: &str, spec: CaptureSpec) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let pool = snoop::proxy::pool_size();
+    let proxy = ProxyServer::try_new_with_pool_and_listener(listener, log_dir, spec, pool)?;
+    println!("{port}");
+    let (closed, owner_gone) = tokio::sync::oneshot::channel::<()>();
+    // A plain thread: a pending Tokio stdin read would hold up shutdown.
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        let _ = closed.send(());
+    });
+    let stop = async {
+        tokio::select! {
+            _ = termination_signal() => {}
+            _ = owner_gone => {}
+        }
+    };
+    Arc::new(proxy).run_until(stop).await
+}
+
 fn get_log_dir() -> String {
     snoop::capture_help::log_root()
 }
@@ -579,8 +604,8 @@ async fn capture_harness(
         linux::warn_if_envoy_routing();
     }
     let capture_spec = CaptureSpec::resolve(targets)?;
-    let proxy_guard = snoop::daemon_lifecycle::DaemonLifecycle::new().ensure_running(targets)?;
-    let host = format!("http://127.0.0.1:{}", get_proxy_port());
+    let (proxy_port, proxy_guard) = snoop::daemon_lifecycle::proxy_for_command(targets)?;
+    let host = format!("http://127.0.0.1:{proxy_port}");
     let control = format!("{host}/__snoop/channels");
 
     // This control traffic is local, not part of the recorded run.
@@ -795,6 +820,9 @@ async fn main() -> Result<()> {
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(get_log_dir);
             let spec = snoop::capture_spec::CaptureSpec::resolve(targets.as_deref())?;
+            if port == 0 {
+                return run_private_daemon(&dir, spec).await;
+            }
             let proxy = Arc::new(ProxyServer::new_with_spec(port, &dir, spec));
             proxy.enable_state_writing_on_run();
             proxy.run_until(termination_signal()).await?;

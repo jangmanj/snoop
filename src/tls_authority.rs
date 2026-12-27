@@ -84,6 +84,10 @@ impl TlsAuthority {
         let _guard = CA_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::create_dir_all(snoop_dir)
             .with_context(|| format!("Failed to create snoop directory '{:?}'", snoop_dir))?;
+        // The same race between processes: overlapping captures each start a proxy.
+        // Released when the file closes.
+        let lock = std::fs::File::create(snoop_dir.join("ca.lock"))?;
+        lock.lock().context("Failed to lock the CA directory")?;
 
         let ca_crt_path = snoop_dir.join("ca.crt");
         let ca_key_path = snoop_dir.join("ca.key");

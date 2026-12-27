@@ -17,7 +17,7 @@ snoop capture --transport stdio [--channel <ch>] -- <command> [args...]
 snoop capture --transport both -- <command> [args...]
 ```
 
-- Network capture records HTTP/SSE/WebSocket through a local proxy, attaches a run manifest, and stops only a proxy it started. For several commands, capture a child shell with `snoop capture -- "$SHELL" -i`.
+- Network capture records HTTP/SSE/WebSocket through a local proxy, and attaches a run manifest. Each capture has its own proxy and honors its own `LOG_DIR`, so captures can run in parallel. Leave `SNOOP_PORT` unset for that: captures sharing a port share one proxy, which stops with the capture that started it. For several commands, capture a child shell with `snoop capture -- "$SHELL" -i`.
 - Stdio-only capture wraps stdin, stdout, and stderr without a proxy or banners. It records raw chunks and pairs JSON-RPC exchanges (newline or Content-Length framing). Add `--provenance` if the run needs a manifest.
 - Both records network and child stdio under the same run ID.
 

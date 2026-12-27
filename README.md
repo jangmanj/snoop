@@ -80,9 +80,9 @@ Look for `Stdio` at the top. Press `Tab` to switch files, `←` and `→` to mov
 
 ## How it works
 
-For network capture, `snoop capture` starts a proxy on port 9999 if one isn't running, gives the child its own port, proxy variables and certificate settings, and writes each exchange as it passes through. It stops the proxy it started when the child exits. The client has to honor `HTTPS_PROXY` or `WSS_PROXY`, or be a Node.js program that picks up the hook from `NODE_OPTIONS`.
+For network capture, `snoop capture` starts its own proxy on a free port, gives the child proxy variables and certificate settings, and writes each exchange as it passes through. It stops that proxy when the child exits, so you can run several captures at once. The client has to honor `HTTPS_PROXY` or `WSS_PROXY`, or be a Node.js program that picks up the hook from `NODE_OPTIONS`.
 
-An existing proxy is reused only if its recording profile matches the one you asked for; otherwise the command is not launched. Set `SNOOP_PORT` to an unused port to run a separate proxy.
+Set `SNOOP_PORT` to choose the port. If a snoop proxy is already running there, the capture uses it and its log directory, provided its recording profile matches; otherwise the command is not launched. A shared proxy stops when the capture that started it ends, so leave `SNOOP_PORT` unset for overlapping captures.
 
 ### Where recordings go
 

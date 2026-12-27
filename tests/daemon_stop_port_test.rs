@@ -1,5 +1,7 @@
 //! Capture owns the lifetime of the daemon it starts, not other daemons.
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 #[path = "support/capture_process.rs"]
 mod capture_process;
@@ -87,4 +89,52 @@ fn capture_leaves_a_reused_proxy_running_and_rejects_a_profile_mismatch() {
     assert!(listening(port));
     assert!(owner.finish().success());
     assert!(!listening(port));
+}
+
+/// The port a capture was given, read from `<logs>/<port>/<run id>/`.
+fn capture_port(logs: &Path) -> u16 {
+    let is_run = |e: std::fs::DirEntry| e.file_name().to_string_lossy().starts_with("run_");
+    std::fs::read_dir(logs)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().is_dir())
+        .find(|entry| {
+            std::fs::read_dir(entry.path())
+                .unwrap()
+                .any(|e| is_run(e.unwrap()))
+        })
+        .and_then(|entry| entry.file_name().to_str()?.parse().ok())
+        .expect("the capture's own log root holds its run")
+}
+
+#[test]
+fn overlapping_captures_share_no_proxy_log_root_or_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let start = |name: &str, targets: &str| {
+        let logs = home.path().join(name);
+        let mut cmd = snoop(home.path(), 0, &logs);
+        cmd.env_remove("SNOOP_PORT");
+        let process = CaptureProcess::spawn(cmd, targets);
+        (process, capture_port(&logs))
+    };
+    let (first, a) = start("a", "full");
+    let (second, b) = start("b", "shape");
+    let (mut third, c) = start("c", "full");
+
+    // The one that started first ends first; the others keep their proxies.
+    assert!(first.finish().success());
+    assert!(!listening(a));
+    assert!(listening(b) && listening(c));
+
+    // A killed capture runs no cleanup, and its proxy stops anyway.
+    third.0.kill().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while listening(c) {
+        assert!(Instant::now() < deadline, "the proxy outlived its capture");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(listening(b));
+    assert!(second.finish().success());
+    assert!(!listening(b));
+    assert!(!home.path().join(".snoop/daemon-state.json").exists());
 }
