@@ -48,7 +48,7 @@ flate2 = "1"
 libc = "0.2"
 brotli = "9"
 sha1 = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_IO", "Win32_System_Threading"] }
